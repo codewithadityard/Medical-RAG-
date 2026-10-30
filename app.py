@@ -78,6 +78,9 @@ if st.button("Run Diagnostic Analysis", type="primary"):
                     col1, col2 = st.columns([1, 2])
                     
                     with col1:
+                        if data.get("image_warning"):
+                            st.warning(f"⚠️ **Image Excluded:** {data['image_warning']}")
+
                         if data.get("visual_detections"):
                             st.subheader("🖼️ BiomedCLIP Visual Detections")
                             for d in data["visual_detections"]:
@@ -95,7 +98,20 @@ if st.button("Run Diagnostic Analysis", type="primary"):
 
                     with col2:
                         st.subheader("📝 Clinical Synthesis")
-                        st.info(data["summary"])
+                        if data.get("is_faithful"):
+                            st.success("✅ **Verified Diagnosis:** All claims mathematically entailed by literature.")
+                            st.info(data["summary"])
+                        else:
+                            st.error(
+                                "⛔ **Report Suppressed Due to Verification Failure**\n\n"
+                                "The Sentence MedNLI Verifier detected that the synthesized claims contradict "
+                                "or extrapolate beyond the retrieved PubMed context.\n\n"
+                                "To prevent clinical misinformation, this synthesis has been withheld. "
+                                "Please review the raw PubMed literature evidence below or consult a medical specialist."
+                            )
+                            with st.expander("⚠️ View unverified draft (For Clinician Audit Only - Contains Flagged Claims)"):
+                                st.warning("Notice: This draft failed mathematical entailment verification and must NOT be used for clinical decision making.")
+                                st.markdown(data["summary"])
                         
                         with st.expander("📚 View Retrieved PubMed Evidence"):
                             for i, doc in enumerate(data["evidence"]):

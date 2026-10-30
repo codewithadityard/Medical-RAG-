@@ -73,9 +73,10 @@ class BiomedCLIPPhenotypeClassifier:
         
         return self.preprocess(image).unsqueeze(0).to(self.device)
 
-    def classify_image(self, image_input, top_k=3, min_similarity=0.20):
+    def classify_image(self, image_input, top_k=3, min_similarity=0.28):
         """
         Classifies an input clinical image against observable phenotype definitions.
+        Applies an Out-Of-Distribution (OOD) similarity threshold to reject random/gag images.
         Returns top-k detected phenotypes with similarity and confidence scores.
         """
         image_tensor = self._load_image(image_input)
@@ -91,6 +92,10 @@ class BiomedCLIPPhenotypeClassifier:
 
         top_scores, top_indices = torch.topk(similarity, min(top_k, len(self.phenotype_keys)))
         
+        # Out-Of-Distribution Gate: If highest similarity is below threshold, reject as non-clinical
+        if top_scores[0].item() < min_similarity:
+            return []
+
         results = []
         for score, idx in zip(top_scores.tolist(), top_indices.tolist()):
             phenotype_name = self.phenotype_keys[idx]
