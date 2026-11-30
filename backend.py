@@ -14,6 +14,7 @@ engine = DiagnosticPipeline(device='cpu')
 
 class PatientCase(BaseModel):
     symptoms: List[str] = []
+    patient_text: Optional[str] = None
     image_base64: Optional[str] = None
 
 
@@ -23,8 +24,10 @@ async def diagnose_patient(case: PatientCase):
         image_bytes = None
         if case.image_base64:
             image_bytes = base64.b64decode(case.image_base64)
-            
-        result = engine.run(patient_symptoms_list=case.symptoms, image_input=image_bytes)
+
+        # Prefer free-form patient_text if provided; otherwise fall back to symptoms list
+        symptom_input = case.patient_text.strip() if case.patient_text and case.patient_text.strip() else case.symptoms
+        result = engine.run(patient_symptoms_list=symptom_input, image_input=image_bytes)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

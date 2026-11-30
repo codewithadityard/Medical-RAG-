@@ -113,13 +113,48 @@ class DiagnosticGNN(nn.Module):
 
         return x_dict
 
-    def predict_diagnosis(self, patient_symptom_indices, x_dict):
+    @staticmethod
+    def compute_symptom_ic_weights(bipartite_edges, num_symptoms, num_diseases):
         """
-        Ranks diseases based on a patient's observed symptoms using cosine similarity.
+        Computes Information Content (IC) rarity weights for every HPO symptom node
+        from the existing ('disease', 'has', 'symptom') bipartite edges:
+            IC(s) = -log((deg(s) + 1) / (num_diseases + 1))
+        Rare, diagnostic hallmark symptoms get high weight; generic symptoms (e.g. fever) get low weight.
         """
-        patient_symptoms = x_dict['symptom'][patient_symptom_indices]
-        patient_profile = patient_symptoms.mean(dim=0, keepdim=True)
+        s_indices = bipartite_edges[1]
+        counts = torch.bincount(s_indices, minlength=num_symptoms).float()
+        ic = -torch.log((counts + 1.0) / (float(num_diseases) + 1.0))
+        return torch.clamp(ic, min=0.1)
+
+    def _pool_symptoms(self, symptom_indices, x_dict, symptom_ic_weights=None):
+        """Pools a list/tensor of symptom embeddings using IC weights if provided, else uniform mean."""
+        symptom_vecs = x_dict['symptom'][symptom_indices]
+        if symptom_ic_weights is not None:
+            weights = symptom_ic_weights[symptom_indices].unsqueeze(-1)
+            return (symptom_vecs * weights).sum(dim=0, keepdim=True) / torch.clamp(weights.sum(dim=0, keepdim=True), min=1e-6)
+        return symptom_vecs.mean(dim=0, keepdim=True)
+
+    def predict_diagnosis(
+        self,
+        patient_symptom_indices,
+        x_dict,
+        absent_symptom_indices=None,
+        negation_penalty=0.25,
+        symptom_ic_weights=None,
+    ):
+        """
+        Ranks diseases based on a patient's observed (present) symptoms using IC-weighted cosine similarity,
+        optionally penalizing diseases strongly associated with explicitly absent/negated symptoms.
+        """
+        patient_profile = self._pool_symptoms(patient_symptom_indices, x_dict, symptom_ic_weights)
         patient_norm = F.normalize(patient_profile, p=2, dim=-1)
         disease_norm = F.normalize(x_dict['disease'], p=2, dim=-1)
-        scores = torch.matmul(patient_norm, disease_norm.t())
-        return scores.squeeze(0)
+        scores = torch.matmul(patient_norm, disease_norm.t()).squeeze(0)
+
+        if absent_symptom_indices is not None and len(absent_symptom_indices) > 0:
+            absent_profile = self._pool_symptoms(absent_symptom_indices, x_dict, symptom_ic_weights)
+            absent_norm = F.normalize(absent_profile, p=2, dim=-1)
+            neg_scores = torch.matmul(absent_norm, disease_norm.t()).squeeze(0)
+            scores = scores - negation_penalty * torch.clamp(neg_scores, min=0.0)
+
+        return scores

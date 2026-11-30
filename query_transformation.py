@@ -1,8 +1,11 @@
-import os 
+import os
+import re
+import json
 from groq import Groq
 from dotenv import load_dotenv
 
 load_dotenv()
+
 
 class MedicalQueryTransformer:
     def __init__(self):
@@ -10,33 +13,82 @@ class MedicalQueryTransformer:
         self.model_name = "openai/gpt-oss-120b"
         self.client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
 
-    def transform_query(self, query: list) -> list:
+    def _clean_terms(self, terms) -> list:
+        if not isinstance(terms, list):
+            return []
+        cleaned = []
+        seen = set()
+        for t in terms:
+            val = str(t).strip().lower()
+            if val and val not in seen:
+                cleaned.append(val)
+                seen.add(val)
+        return cleaned
+
+    def transform_query_structured(self, query) -> dict:
+        """
+        Translates free-form layman patient descriptions or symptom lists into
+        standardized HPO-style clinical phenotypes, separating PRESENT symptoms
+        from explicitly ABSENT / NEGATED symptoms.
+        """
+        if isinstance(query, list):
+            patient_text = ", ".join([str(q).strip() for q in query if str(q).strip()])
+        else:
+            patient_text = str(query).strip()
+
+        if not patient_text:
+            return {"present_symptoms": [], "absent_symptoms": []}
+
         try:
-            # 2. Inject the query directly into the prompt
             prompt = f"""
-            You are a medical terminology translator. 
-            Convert these patient descriptions into standard clinical phenotypes.
-            
-            Patient Input: {query}
-            
-            Rules:
-            1. Output ONLY a comma-separated list of formal medical terms.
-            2. Do not include introductory text, bullet points, or explanations.
-            """
-            
+You are a clinical medical terminology translator specializing in the Human Phenotype Ontology (HPO).
+Read the patient or clinician description below and convert every mentioned symptom into standard, concise clinical HPO phenotype terms.
+
+Patient Input: "{patient_text}"
+
+Rules:
+1. Separate symptoms the patient HAS ("present_symptoms") from symptoms explicitly DENIED or NEGATED ("absent_symptoms", e.g., "no seizures", "denies vision loss", "without heart defects").
+2. Translate colloquial/layman phrases into formal clinical terms (e.g., "spider fingers" -> "arachnodactyly", "caved-in chest" -> "pectus excavatum", "blurry lens" -> "ectopia lentis").
+3. Do NOT invent symptoms that are not mentioned in the input.
+4. Output ONLY valid JSON in this exact format:
+{{"present_symptoms": ["term1", "term2"], "absent_symptoms": ["term3"]}}
+"""
             response = self.client.chat.completions.create(
                 model=self.model_name,
                 temperature=0.0,
-                messages=[{"role": "user", "content": prompt}]
+                messages=[{"role": "user", "content": prompt}],
             )
-            
-            # 3. Extract just the text content
-            raw_output = response.choices[0].message.content
-            
-            # 4. Clean and split the string into a Python list for the GNN
-            normalized_list = [symp.strip().lower() for symp in raw_output.split(',')]
-            return normalized_list
-            
+
+            raw_output = response.choices[0].message.content.strip()
+
+            # Extract JSON object cleanly even if wrapped in markdown code fences
+            json_match = re.search(r"\{.*\}", raw_output, re.DOTALL)
+            parsed = json.loads(json_match.group(0) if json_match else raw_output)
+
+            present = self._clean_terms(parsed.get("present_symptoms", []))
+            absent = self._clean_terms(parsed.get("absent_symptoms", []))
+
+            # Ensure no term appears in both lists (absent takes precedence if explicitly denied)
+            absent_set = set(absent)
+            present = [p for p in present if p not in absent_set]
+
+            return {
+                "present_symptoms": present,
+                "absent_symptoms": absent,
+            }
+
         except Exception as e:
-            print(f"Error: {e}. The query transformation failed, falling back to the normal query.")
-            return query
+            print(f"Error: {e}. Structured query transformation failed, falling back to raw input.")
+            fallback = (
+                [s.strip().lower() for s in query if str(s).strip()]
+                if isinstance(query, list)
+                else [s.strip().lower() for s in patient_text.split(",") if s.strip()]
+            )
+            return {
+                "present_symptoms": fallback,
+                "absent_symptoms": [],
+            }
+
+    def transform_query(self, query) -> list:
+        """Backward-compatible wrapper returning only present clinical phenotypes."""
+        return self.transform_query_structured(query)["present_symptoms"]
