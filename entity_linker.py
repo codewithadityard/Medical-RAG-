@@ -75,6 +75,6 @@ if __name__ == "__main__":
     for symp in test_cases:
         res = linker.link_symptom(symp)
         if res:
-            print(f"'{symp}' ➔ Matched: '{res['matched_term']}' (HPO: {res['hpo_id']}, Score: {res['score']})")
+            print(f"'{symp}' -> Matched: '{res['matched_term']}' (HPO: {res['hpo_id']}, Score: {res['score']})")
         else:
-            print(f"'{symp}' ➔ No match (Below threshold)")
+            print(f"'{symp}' -> No match (Below threshold)")

@@ -106,9 +106,9 @@ def evaluate_gnn_accuracy(data, num_cases=100, seed=42):
     top5_acc = (top5_correct / num_cases) * 100
     mrr = (sum(reciprocal_ranks) / len(reciprocal_ranks)) * 100
 
-    print(f"  ✓ Top-1 Diagnostic Accuracy: {top1_acc:.2f}%")
-    print(f"  ✓ Top-5 Diagnostic Accuracy: {top5_acc:.2f}%")
-    print(f"  ✓ Mean Reciprocal Rank (MRR): {mrr:.2f}%")
+    print(f"  [OK] Top-1 Diagnostic Accuracy: {top1_acc:.2f}%")
+    print(f"  [OK] Top-5 Diagnostic Accuracy: {top5_acc:.2f}%")
+    print(f"  [OK] Mean Reciprocal Rank (MRR): {mrr:.2f}%")
 
     return {
         "num_cases": num_cases,
@@ -153,7 +153,7 @@ def evaluate_retrieval(data, num_cases=20, top_k=5, seed=42):
         total_evaluated += 1
 
     hit_rate = (hits / max(total_evaluated, 1)) * 100
-    print(f"  ✓ Literature Retrieval Hit@{top_k}: {hit_rate:.2f}% ({hits}/{total_evaluated})")
+    print(f"  [OK] Literature Retrieval Hit@{top_k}: {hit_rate:.2f}% ({hits}/{total_evaluated})")
 
     return {
         "num_cases": total_evaluated,
@@ -205,8 +205,8 @@ def evaluate_faithfulness(num_cases=5, device='cpu'):
     avg_factuality = (sum(factuality_scores) / len(factuality_scores)) * 100
     contradiction_rate = (sum(1 for c in contradiction_counts if c > 0) / len(contradiction_counts)) * 100
 
-    print(f"  ✓ Mean Sentence-Level Factuality: {avg_factuality:.2f}%")
-    print(f"  ✓ Contradiction Rate: {contradiction_rate:.2f}%")
+    print(f"  [OK] Mean Sentence-Level Factuality: {avg_factuality:.2f}%")
+    print(f"  [OK] Contradiction Rate: {contradiction_rate:.2f}%")
 
     return {
         "num_cases": len(evaluated_cases),
@@ -273,7 +273,7 @@ def main():
     with open("data/processed/evaluation_results.json", "w") as f:
         json.dump(results, f, indent=2)
 
-    print("\n✓ Evaluation results saved to data/processed/evaluation_results.json")
+    print("\n[OK] Evaluation results saved to data/processed/evaluation_results.json")
 
 
 if __name__ == "__main__":

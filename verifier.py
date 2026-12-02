@@ -152,15 +152,15 @@ class FaithfulnessVerifier:
             if st["entail"] > 0:
                 status = "entailed"
                 entailed_count += 1
-                icon = "✅ Entailed"
+                icon = "[OK] Entailed"
             elif st["contradict"] > 0:
                 status = "contradicted"
                 contradicted_count += 1
-                icon = "❌ Contradicted"
+                icon = "[X] Contradicted"
             else:
                 status = "neutral"
                 neutral_count += 1
-                icon = "⚠️ Neutral/Unverified"
+                icon = "[?] Neutral/Unverified"
 
             claim_details.append({
                 "sentence": claim,
@@ -168,7 +168,7 @@ class FaithfulnessVerifier:
                 "entail_matches": st["entail"],
                 "contradict_matches": st["contradict"],
             })
-            print(f"[{i + 1}] \"{claim}\" ➔ {icon}")
+            print(f"[{i + 1}] \"{claim}\" -> {icon}")
 
         total_claims = len(claims)
         factuality_score = round(entailed_count / total_claims, 3) if total_claims > 0 else 0.0

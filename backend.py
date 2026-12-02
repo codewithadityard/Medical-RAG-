@@ -1,9 +1,15 @@
+import sys
+import traceback
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
 import uvicorn
 import base64
 from pipeline import DiagnosticPipeline
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 app = FastAPI(title="Medical RAG API")
 
@@ -30,6 +36,7 @@ async def diagnose_patient(case: PatientCase):
         result = engine.run(patient_symptoms_list=symptom_input, image_input=image_bytes)
         return result
     except Exception as e:
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
 

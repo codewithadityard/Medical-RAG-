@@ -76,7 +76,7 @@ with st.sidebar:
         help="Microsoft BiomedCLIP extracts observable clinical phenotypes zero-shot with an Out-of-Distribution safety gate.",
     )
     if uploaded_image is not None:
-        st.image(uploaded_image, caption="Uploaded Clinical Image", use_container_width=True)
+        st.image(uploaded_image, caption="Uploaded Image", use_column_width=True)
 
 # Stage 1: Patient Pre-Visit Symptom Intake
 st.subheader("1️⃣ Patient Pre-Visit Intake (Plain English — No Medical Terms Required)")
@@ -101,13 +101,23 @@ if st.button("Run Triage & Clinical Decision Support", type="primary"):
                 if image_b64:
                     payload["image_base64"] = image_b64
 
-                response = requests.post("http://localhost:8000/diagnose", json=payload, timeout=120)
-                data = response.json()
+                response = requests.post("http://localhost:8000/diagnose", json=payload)
+                try:
+                    data = response.json()
+                except ValueError:
+                    data = None
 
-                if isinstance(data, str):
+                if not response.ok:
+                    detail = data.get("detail") if isinstance(data, dict) else response.text
+                    st.error(f"Backend error ({response.status_code}): {detail}")
+                elif isinstance(data, str):
                     st.error(data)
+                elif not isinstance(data, dict):
+                    st.error("Unexpected response format from backend.")
                 elif "error" in data:
                     st.error(f"Error: {data['error']}")
+                elif "top_diseases" not in data:
+                    st.error(f"Incomplete backend response: {data.get('detail', data)}")
                 else:
                     st.divider()
                     st.subheader("2️⃣ Clinician Decision Support Dashboard")
