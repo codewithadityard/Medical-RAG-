@@ -60,6 +60,64 @@ flowchart TD
 
 ---
 
+## Deep Dive: Architecture & Core Features
+
+Every stage in the block diagram above is purpose-built to solve a specific failure mode of vanilla LLMs in rare disease medicine (colloquial ambiguity, negation blindness, rare-disease knowledge gaps, retrieval drift, and clinical hallucination):
+
+### 1. Multimodal Vision & Out-of-Distribution (OOD) Safety Gate (`multimodal.py`)
+- **Model:** `microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224` (pretrained on 15M+ biomedical image–text pairs from PubMed Central).
+- **How It Works:** Pre-encodes 17 clinical syndrome descriptions spanning skeletal/thoracic, dermatological, ocular, craniofacial, and radiological phenotypes (e.g., *arachnodactyly*, *pectus excavatum*, *ectopia lentis*, *malar butterfly rash*, *blue sclerae*). Uploaded images are normalized into the shared vision-language space and scored via cosine similarity and temperature-scaled (`40.0`) softmax confidence.
+- **OOD Safety Gate:** If the highest raw cosine similarity falls below `0.28`, the image is automatically flagged as non-clinical / unsupported and excluded from the diagnostic pipeline (`image_warning`) rather than injecting false visual symptoms.
+
+### 2. Negation-Aware Structured Symptom Translation (`query_transformation.py`)
+- **Problem Solved:** Patients describe symptoms in everyday language (*"caved-in chest"*, *"spider fingers"*) and frequently state critical **negative findings** (*"no seizures, no intellectual disability"*). Simple comma-splitting loses negation context and can mistakenly treat denied symptoms as present.
+- **How It Works:** `MedicalQueryTransformer.transform_query_structured()` converts free-form narratives into strict JSON separating `"present_symptoms"` from `"absent_symptoms"` in standard clinical HPO terminology, enforcing precedence for negated terms so denied phenotypes never leak into positive inputs.
+
+### 3. Semantic Ontology Grounding via SapBERT + FAISS (`entity_linker.py` & `build_hpo_index.py`)
+- **Model & Index:** `cambridgeltl/SapBERT-from-PubMedBERT-fulltext` paired with a 768-dimensional inner-product `FAISS` index over ~30,000+ official Human Phenotype Ontology (HPO) terms and synonyms.
+- **Two-Tier Lookup:**
+  1. **O(1) Exact Dictionary Match (`0 ms`):** Checks `name_to_hpo` for immediate canonical resolution.
+  2. **Dense SapBERT Vector Search (`~5 ms`):** Handles spelling variations, clinical paraphrases, and synonyms, gated by a strict cosine similarity threshold (`>= 0.70`) so out-of-vocabulary noise is rejected rather than mislinked.
+
+### 4. Heterogeneous Graph Transformer (HGT) & IC-Weighted Ranking (`gnn.py`, `hpo_parser.py`, `disease_parser.py`, `train.py`)
+- **Heterogeneous Knowledge Graph Construction:**
+  - **Nodes:** ~17,000+ `symptom` nodes (initialized with 768-dim SapBERT embeddings of HPO names + definitions) and ~12,956 `disease` nodes (OMIM & Orphanet disorders from `phenotype.hpoa`, excluding `NOT` qualifiers).
+  - **Edges & Clinical Attributes:** Taxonomic hierarchy edges (`symptom - is_a -> symptom`) and bidirectional clinical edges (`disease - has -> symptom` / `symptom - rev_has -> disease`) annotated with 2D clinical edge attributes: **symptom frequency** (obligate `1.0` down to very rare `0.025`) and **age of onset** (congenital `0.1` to adult `0.9`).
+- **HGT Architecture:** Disease representations initialize via frequency-weighted symptom message passing plus projected edge attributes, followed by two 2-head `HGTConv` cross-attention layers with residual connections (`0.2 * h + x`) and `LayerNorm`.
+- **Information Content (IC) Pooling & Negation Penalty:**
+  - Computes intrinsic rarity weights $IC(s) = -\log\frac{\text{deg}(s) + 1}{N_{\text{diseases}} + 1}$ so pathognomonic hallmark phenotypes outweigh generic symptoms like fever.
+  - Penalizes candidate diseases strongly associated with explicitly absent phenotypes (`scores - 0.25 * max(0, neg_scores)`).
+  - Pre-computes and caches full-graph HGT embeddings at server startup for **`< 1 ms` per-patient ranking latency**.
+- **Noise-Robust Training (`train.py`):** Trains on synthetic patient batches simulating real clinical uncertainty: incomplete symptom sets (40%–80% kept), HPO parent-node imprecision (20% chance to replace a specific term with a broader parent phenotype), and distractor noise (30% chance of an unrelated symptom), optimized with temperature-scaled (`0.05`) cross-entropy loss.
+
+### 5. Active Differential Follow-Up Question Engine (`pipeline.py`)
+- **How It Works:** Inspects the Top-3 candidate diseases returned by the GNN, filters out already-reported (present or negated) phenotypes, and identifies **distinguishing symptoms**—phenotypes associated with 1 or 2 of the top candidates (not all 3).
+- **Clinical Value:** Ranks these candidate questions by Information Content (`ic_weight`) and surfaces the top 4 highest-yield questions to help the clinician rapidly narrow the differential diagnosis.
+
+### 6. Multi-Disease Hybrid PubMed RAG + Cross-Encoder Reranking (`retriever.py`, `build_retriever_index.py`, `corpus_build.py`)
+- **Differential-Wide Evidence Gathering:** Queries PubMed corpus across all Top-3 differential candidates (Top-2 passages for rank #1, Top-1 each for ranks #2 and #3) to support comparative clinical reasoning.
+- **Four-Stage Retrieval Pipeline:**
+  1. **Dense Semantic Search:** `pritamdeka/S-PubMedBert-MS-MARCO` embeddings over `FAISS` (`IndexFlatIP`).
+  2. **Sparse Lexical Search:** `BM25Okapi` keyword scoring to capture exact gene symbols, syndrome eponyms, and rare terminology.
+  3. **Reciprocal Rank Fusion (RRF) + Disease-ID Boosting:** Merges dense and sparse rankings ($k=60$) and injects known disease-linked PMIDs (`doc_metadata.json`) to prevent cross-disease retrieval pollution.
+  4. **Cross-Encoder Reranking:** `cross-encoder/ms-marco-MiniLM-L-6-v2` jointly attends to `(query, passage)` pairs to score and order the final evidence passages.
+
+### 7. Self-RAG Generation & Sentence-Level MedNLI Faithfulness Gate (`generator.py` & `verifier.py`)
+- **Evidence-Constrained Synthesis (`generator.py`):** Prompts the LLM (`temperature=0.1`) with present HPO phenotypes, negated phenotypes, Top-3 GNN candidates, and retrieved PubMed abstracts under strict rules forbidding unstated genes, treatments, or prevalence statistics.
+- **Atomic Sentence-by-Sentence NLI Audit (`verifier.py`):**
+  - Deconstructs the draft summary into atomic factual sentences and chunks PubMed abstracts into overlapping 250-word windows (preventing 512-token truncation).
+  - Evaluates the full $N \times M$ `(passage, claim)` matrix using **`cnut1648/biolinkbert-mednli`** (`Entailment`, `Neutral`, `Contradiction`).
+  - A report passes **only** if `contradicted_count == 0` and at least `50%` of atomic claims are mathematically entailed by the retrieved literature.
+- **1-Step Self-RAG Corrective Loop (`pipeline.py` & `generator.py`):** If Pass 1 fails verification, flagged claims (`contradicted` or `neutral`) are fed back to `revise_unverified_claims()` (`temperature=0.0`) to delete or rewrite unsupported statements strictly from the PubMed text, followed by a Pass 2 MedNLI re-audit. If Pass 2 still fails, the Streamlit UI **withholds the summary** and surfaces only the verified PubMed evidence and sentence-level audit log.
+
+### 8. Full-Stack Clinical Copilot Dashboard (`backend.py`, `app.py`, `start.sh`)
+- **FastAPI Backend (`backend.py`):** Loads all neural models, FAISS/BM25 indexes, and cached HGT embeddings once into memory at startup and serves `POST /diagnose` with UTF-8 safe I/O.
+- **Two-Stage Streamlit UI (`app.py`):**
+  - **Stage 1 (Patient Pre-Visit Intake):** Plain-English text intake, one-click clinical presets (Marfan-like, Wilson-like, EDS-like), and optional clinical photo upload.
+  - **Stage 2 (Clinician Decision Support Dashboard):** Transparent HPO mapping audit (present vs. penalized absent phenotypes), Top-3 GNN differential cards, high-IC follow-up questions, MedNLI verification badge + per-sentence audit trail, and expandable PubMed abstracts with direct clickable `[PMID]` links.
+
+---
+
 ## Repository Structure
 
 | File | Description |
